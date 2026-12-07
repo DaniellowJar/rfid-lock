@@ -1,0 +1,32 @@
+# RFID zámek (Arduino Mega + Safari)
+
+RFID karta + PIN, servo SG90, 8x8 displej MAX7219, buzzer, LED a klávesnice 4x4.
+
+## Zapojení
+
+| Součástka | Piny na Arduino Mega |
+|---|---|
+| RC522 | 3.3V, GND, RST 5, SDA 53, SCK 52, MOSI 51, MISO 50 |
+| MAX7219 | 5V, GND, DIN 22, CS 23, CLK 24 |
+| Servo SG90 | hnědý GND, červený 5V, oranžový 9 |
+| Buzzer | 6, GND |
+| LED zelená / červená | 30 / 31 přes 220 Ω, GND |
+| Klávesnice R1-R4 | 32-35 |
+| Klávesnice C1-C4 | 36-39 |
+
+Pokud čísla kláves nesedí, uprav ve funkci `scanKeys()` řádek s `found =`.
+
+## Spuštění
+
+1. V Arduino IDE nainstaluj knihovny **MFRC522** a **Servo**.
+2. Nahraj `rfid_lock.ino` (deska Arduino Mega).
+3. Spusť `python3 bridge.py` (macOS).
+4. Otevři http://localhost:8000.
+
+## Ovládání
+
+- Registrace: karta, PIN (4-8 kláves), stejná karta.
+- Vstup: karta, PIN.
+- Smazání všech karet: S1, S16, S1, S16, S1.
+
+Karty a PINy se ukládají jen v prohlížeči (localStorage). Projekt je na hraní, ne jako skutečné zabezpečení.

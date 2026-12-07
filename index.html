@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RFID zámek</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; flex-direction:column; align-items:center;
+         justify-content:center; gap:16px; font-family:-apple-system,sans-serif;
+         background:#1c1c1e; color:#fff; text-align:center; transition:background .2s; }
+  body.ok { background:#1e8e3e; }
+  body.bad { background:#c5221f; }
+  #icon { font-size:140px; line-height:1; }
+  h1 { margin:0; }
+  #list { margin:0; padding:0; list-style-position:inside; }
+  #list li { margin:8px 0; font-size:18px; }
+  #list button { margin-left:16px; font-size:14px; padding:6px 12px; }
+  button { font-size:16px; padding:10px 20px; border:0; border-radius:10px; cursor:pointer; }
+</style>
+</head>
+<body>
+  <div id="icon">●</div>
+  <h1 id="title">Připojuji…</h1>
+  <div id="card"></div>
+  <ol id="list"></ol>
+  <div id="key"></div>
+  <button id="register">Registrovat novou kartu</button>
+  <button id="reset">Smazat všechny karty</button>
+<script>
+const $ = id => document.getElementById(id);
+let lastId = null, busyUntil = 0, rfidError = false, registering = false;
+
+function setRegistering(on) {
+  registering = on;
+  $("register").textContent = on ? "Zrušit registraci" : "Registrovat novou kartu";
+  send(on ? "ADD" : "IDLE");
+}
+
+function show(cls, icon, title) {
+  document.body.className = cls;
+  $("icon").textContent = icon;
+  $("title").textContent = title;
+}
+
+function cancelStep() {
+  if (step) send(registering ? "ADD" : "IDLE");
+  step = null;
+  busyUntil = 0;
+}
+
+// karty v pořadí registrace
+function loadCards() {
+  const old = localStorage.getItem("uid");   // karta z předchozí verze
+  if (old) {
+    localStorage.setItem("cards", JSON.stringify([old]));
+    localStorage.removeItem("uid");
+  }
+  // starší karty byly jen text bez PINu
+  return JSON.parse(localStorage.getItem("cards") || "[]")
+    .map(c => typeof c === "string" ? { uid: c, pin: null } : c);
+}
+
+function saveCards(cards) {
+  localStorage.setItem("cards", JSON.stringify(cards));
+  showCards();
+}
+
+function showCards() {
+  const cards = loadCards();
+  $("card").textContent = cards.length ? "Registrované karty:" : "Žádná karta není registrovaná";
+  $("list").replaceChildren(...cards.map(({ uid, pin }) => {
+    const li = document.createElement("li"), btn = document.createElement("button");
+    btn.textContent = "Smazat";
+    btn.onclick = () => {
+      cancelStep();
+      saveCards(loadCards().filter(c => c.uid !== uid));
+    };
+    li.append(pin ? uid : uid + " (bez PINu)", btn);
+    return li;
+  }));
+}
+
+let queue = Promise.resolve();     // příkazy musí dojít ve správném pořadí
+function send(cmd) {
+  queue = queue
+    .then(() => fetch("/cmd", { method: "POST", headers: { "X-RFID": "1" }, body: cmd }))
+    .catch(() => {});
+}
+
+const MASTER = "1,16,1,16,1";     // smaže vše a zapne registraci
+const MIN_PIN = 4, MAX_PIN = 8;
+let step = null, history = [];    // step = { mode: "set" | "check", uid, pin, until }
+
+function result(cls, icon, title) {
+  show(cls, icon, title);
+  busyUntil = Date.now() + 2500;
+}
+
+function startPin(mode, uid) {
+  step = { mode, uid, pin: [], until: Date.now() + (mode === "set" ? 60000 : 15000) };
+  send(mode === "set" ? "NEW" : "PIN");
+  busyUntil = 0;
+  showStep();
+}
+
+function showStep() {
+  const dots = "●".repeat(step.pin.length);
+  show("", "🔒", step.mode === "set"
+    ? "Zadej nový PIN (4–8 kláves) a potvrď kartou " + dots
+    : "Zadej PIN " + dots);
+}
+
+function onKey(key) {
+  $("key").textContent = "Poslední klávesa: S" + key;
+  history = [...history, key].slice(-5);
+  if (history.join() === MASTER) {
+    history = [];
+    step = null;
+    saveCards([]);
+    setRegistering(true);
+    send("WIPE");
+    return result("ok", "✓", "Vše smazáno – režim registrace");
+  }
+  if (!step) return;
+  busyUntil = 0;
+  if (step.pin.length < MAX_PIN) step.pin.push(key);
+  if (step.mode === "check") {
+    const card = loadCards().find(c => c.uid === step.uid);
+    if (card && step.pin.length === card.pin.length) {
+      const ok = step.pin.join() === card.pin.join();
+      step = null;
+      send(ok ? "OK" : "DENY");
+      return ok ? result("ok", "✓", "Přístup povolen") : result("bad", "✗", "Špatný PIN");
+    }
+  }
+  showStep();
+}
+
+function onCard(uid) {
+  const cards = loadCards();
+  const card = cards.find(c => c.uid === uid);
+
+  if (step && step.mode === "set") {          // potvrzení nového PINu
+    if (uid !== step.uid) {
+      send("DENY");
+      send("NEW");
+      step.pin = [];
+      return result("bad", "✗", "Jiná karta – zadej PIN znovu a potvrď stejnou");
+    }
+    if (step.pin.length < MIN_PIN) {
+      send("DENY");
+      send("NEW");
+      step.pin = [];
+      return result("bad", "✗", "PIN musí mít aspoň 4 klávesy");
+    }
+    if (card) card.pin = step.pin;
+    else cards.push({ uid, pin: step.pin });
+    step = null;
+    setRegistering(false);
+    saveCards(cards);
+    send("REG");
+    return result("ok", "✓", "Karta i PIN uloženy");
+  }
+
+  if (registering || !cards.length) startPin("set", uid);
+  else if (!card) {
+    step = null;
+    send("DENY");
+    result("bad", "✗", "Špatná karta");
+  } else startPin(card.pin ? "check" : "set", uid);
+}
+
+function handle(line) {
+  if (line === "ERR:RFID") rfidError = true;
+  else if (line === "READY") rfidError = false;
+  else if (line.startsWith("UID:")) onCard(line.slice(4));
+  else if (line.startsWith("KEY:")) onKey(Number(line.slice(4)));
+}
+
+async function poll() {
+  try {
+    const data = await (await fetch("/events")).json();
+    const newest = data.events.length ? data.events[data.events.length - 1][0] : 0;
+    // po restartu mostu se číslování začne znovu
+    if (lastId !== null && newest < lastId) lastId = 0;
+    for (const [id, line] of data.events) {
+      // po načtení stránky nepřehrávat staré karty
+      if (lastId !== null && id > lastId) handle(line);
+      else if (lastId === null && !/^(UID|KEY):/.test(line)) handle(line);
+    }
+    lastId = newest;
+    if (step && Date.now() > step.until) cancelStep();
+    if (Date.now() > busyUntil) {
+      if (!data.connected) show("", "⚠", "Arduino není připojené");
+      else if (rfidError) show("", "⚠", "RFID čtečka neodpovídá – zkontroluj dráty");
+      else if (step) showStep();
+      else show("", "●", registering ? "Přilož novou kartu k registraci" : "Přilož kartu");
+    }
+  } catch {
+    show("", "⚠", "bridge.py neběží");
+  }
+  setTimeout(poll, 250);
+}
+
+$("register").onclick = () => { cancelStep(); setRegistering(!registering); };
+$("reset").onclick = () => { cancelStep(); saveCards([]); };
+showCards();
+poll();
+</script>
+</body>
+</html>
