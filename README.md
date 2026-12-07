@@ -1,5 +1,7 @@
 # RFID zámek (Arduino Mega + Safari)
 
+[English version](README.en.md)
+
 RFID karta + PIN, servo SG90, 8x8 displej MAX7219, buzzer, LED a klávesnice 4x4.
 
 ## Zapojení
@@ -22,6 +24,8 @@ Pokud čísla kláves nesedí, uprav ve funkci `scanKeys()` řádek s `found =`.
 2. Nahraj `rfid_lock.ino` (deska Arduino Mega).
 3. Spusť `python3 bridge.py` (macOS).
 4. Otevři http://localhost:8000.
+
+Vánoční animace vypneš v `rfid_lock.ino`: `CHRISTMAS_THEME = false` a kód znovu nahraj.
 
 ## Ovládání
 

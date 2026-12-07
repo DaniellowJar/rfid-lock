@@ -5,6 +5,9 @@
 #include <MFRC522.h>
 #include <Servo.h>
 
+// ===== NASTAVENÍ / SETTINGS =====
+const bool CHRISTMAS_THEME = true;       // true = vánoční animace, false = vypnuto
+
 const byte RFID_SS = 53, RFID_RST = 5;
 const byte MX_DIN = 22, MX_CS = 23, MX_CLK = 24;
 const byte BUZZER = 6, LED_GREEN = 30, LED_RED = 31;
@@ -37,6 +40,11 @@ const byte FONT[][7] = {
   {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}};
 const char MESSAGE[] = " VESELE VANOCE ";
 const byte BALL[8]    = {0x18, 0x3C, 0x7E, 0xDB, 0xA5, 0xFF, 0x7E, 0x3C};
+// čekání na kartu bez vánočního tématu: rozbíhající se vlny
+const byte WAVE[3][8] = {
+  {0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00},
+  {0x00, 0x00, 0x3C, 0x24, 0x24, 0x3C, 0x00, 0x00},
+  {0x00, 0x7E, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00}};
 const byte PLUS[8]  = {0x18, 0x18, 0x18, 0xFF, 0xFF, 0x18, 0x18, 0x18};
 const byte BLANK[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 // horních 6 řádků = ikona, spodní řádek = tečky PINu
@@ -68,7 +76,7 @@ void mxInit() {
   mxSend(0x0B, 7);   // všech 8 řádků
   mxSend(0x0A, 3);   // jas 0-15
   mxSend(0x0C, 1);   // zapnout
-  mxShow(TREE);
+  mxShow(CHRISTMAS_THEME ? TREE : WAVE[0]);
 }
 
 void servoMove(int angle) {
@@ -169,7 +177,10 @@ void animate() {     // běží bez delay(), aby šla číst karta i klávesy
   if (millis() - last < 150) return;
   last = millis();
   frame++;
-  if (screen == WAITING) christmas();
+  if (screen == WAITING) {
+    if (CHRISTMAS_THEME) christmas();
+    else mxShow(WAVE[(frame / 2) % 3]);
+  }
   else if (screen == ADDING) mxShow((frame / 3) % 2 ? PLUS : BLANK);
 }
 
@@ -232,7 +243,8 @@ void accessOk() {
   servoMove(OTEVRENO);
   mxShow(UNLOCKED);
   delay(2000);       // jak dlouho zůstane otevřeno
-  for (byte i = 0; i < 20; i++) { firework(i % 10); delay(80); }
+  if (CHRISTMAS_THEME)
+    for (byte i = 0; i < 20; i++) { firework(i % 10); delay(80); }
   servoMove(ZAVRENO);
   idle();
 }
