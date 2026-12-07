@@ -27,6 +27,12 @@ If the key numbers are wrong, edit the `found =` line in `scanKeys()`.
 3. Run `python3 bridge.py` (macOS).
 4. Open http://localhost:8000.
 
+## Tamper protection
+
+Run a wire from **A0** along the cables (or through a lid switch) to **GND**. Breaking this loop or disconnecting the RFID reader raises an alarm: the servo will not open until you click **Resetovat alarm** (reset alarm) on the page. The alarm survives power cycles.
+
+Unplugging the display, servo, keypad, buzzer or LEDs cannot be detected by itself, only if it also breaks the loop.
+
 ## Settings
 
 At the top of `rfid_lock.ino`, then upload again:

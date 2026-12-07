@@ -4,6 +4,7 @@
 #include <SPI.h>
 #include <MFRC522.h>
 #include <Servo.h>
+#include <EEPROM.h>
 
 // ===== NASTAVENÍ / SETTINGS =====
 const bool CHRISTMAS_THEME = true;       // true = vánoční animace, false = vypnuto
@@ -11,6 +12,9 @@ const bool CHRISTMAS_THEME = true;       // true = vánoční animace, false = v
 const byte RFID_SS = 53, RFID_RST = 5;
 const byte MX_DIN = 22, MX_CS = 23, MX_CLK = 24;
 const byte BUZZER = 6, LED_GREEN = 30, LED_RED = 31;
+const byte TAMPER_PIN = A0;              // smyčka: A0 -> drát podél kabelů -> GND
+const int TAMPER_ADDR = 0;               // EEPROM: alarm přežije vypnutí
+const byte TAMPER_FLAG = 0xA5;
 const byte SERVO_PIN = 9;
 const int ZAVRENO = 0, OTEVRENO = 90;    // úhly serva ve stupních
 
@@ -55,6 +59,8 @@ const byte UNLOCKED[8] = {0x0C, 0x12, 0x02, 0x7E, 0x66, 0x66, 0x7E, 0x00};
 enum Screen { WAITING, ADDING, PIN_CHECK, PIN_NEW };
 Screen screen = WAITING;
 byte dots = 0;
+bool tampered = false;
+const byte ALERT[8] = {0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x18};
 
 void mxSend(byte reg, byte value) {
   digitalWrite(MX_CS, LOW);
@@ -177,6 +183,7 @@ void animate() {     // běží bez delay(), aby šla číst karta i klávesy
   if (millis() - last < 150) return;
   last = millis();
   frame++;
+  if (tampered) { mxShow((frame / 2) % 2 ? ALERT : BLANK); return; }
   if (screen == WAITING) {
     if (CHRISTMAS_THEME) christmas();
     else mxShow(WAVE[(frame / 2) % 3]);
@@ -227,6 +234,62 @@ void readKeys() {
   }
 }
 
+bool loopOk() {
+  return digitalRead(TAMPER_PIN) == LOW;
+}
+
+bool rfidOk() {
+  byte v = rfid.PCD_ReadRegister(MFRC522::VersionReg);
+  return v != 0x00 && v != 0xFF;
+}
+
+void alarm(const char *reason) {
+  if (tampered) return;
+  tampered = true;
+  EEPROM.update(TAMPER_ADDR, TAMPER_FLAG);
+  screen = WAITING;
+  digitalWrite(LED_GREEN, LOW);
+  digitalWrite(LED_RED, HIGH);
+  Serial.print("TAMPER:");
+  Serial.println(reason);
+  beep();
+}
+
+void checkTamper() {
+  static unsigned long openSince = 0, lastRfid = 0, lastReport = 0;
+  static byte rfidFails = 0;
+  unsigned long now = millis();
+
+  if (loopOk()) openSince = 0;
+  else if (!openSince) openSince = now;
+  else if (now - openSince > 50) alarm("LOOP");
+
+  if (now - lastRfid > 500) {              // 3 chyby po sobě = čtečka odpojená
+    lastRfid = now;
+    rfidFails = rfidOk() ? 0 : min(rfidFails + 1, 3);
+    if (rfidFails == 3) alarm("RFID");
+  }
+
+  if (tampered && now - lastReport > 5000) {   // aby se o alarmu dozvěděl i web
+    lastReport = now;
+    Serial.println("TAMPER:LOCKED");
+  }
+}
+
+void clearAlarm() {
+  rfid.PCD_Init();                         // čtečka mohla být odpojená
+  delay(50);
+  if (!loopOk() || !rfidOk()) {
+    Serial.println(loopOk() ? "TAMPER:RFID" : "TAMPER:LOOP");
+    return;
+  }
+  tampered = false;
+  EEPROM.update(TAMPER_ADDR, 0);
+  screen = WAITING;
+  idle();
+  Serial.println("SAFE");
+}
+
 void registered() {  // první karta: jen potvrzení, motor stojí
   digitalWrite(LED_GREEN, HIGH);
   mxShow(CHECK);
@@ -238,6 +301,9 @@ void registered() {  // první karta: jen potvrzení, motor stojí
 void firework(byte step);
 
 void accessOk() {
+  delay(60);
+  if (!loopOk() || !rfidOk()) alarm(loopOk() ? "RFID" : "LOOP");
+  if (tampered) return;            // po narušení se servo neotevře
   digitalWrite(LED_GREEN, HIGH);
   mxShow(CHECK);
   servoMove(OTEVRENO);
@@ -260,6 +326,7 @@ void accessDenied() {
 void setup() {
   Serial.begin(115200);
   Serial.setTimeout(100);
+  pinMode(TAMPER_PIN, INPUT_PULLUP);
   for (byte i = 0; i < 4; i++) pinMode(COLS[i], INPUT_PULLUP);
   pinMode(BUZZER, OUTPUT);
   pinMode(LED_GREEN, OUTPUT);
@@ -271,12 +338,19 @@ void setup() {
   delay(50);
   byte v = rfid.PCD_ReadRegister(MFRC522::VersionReg);
   Serial.println((v == 0x00 || v == 0xFF) ? "ERR:RFID" : "READY");
+  if (EEPROM.read(TAMPER_ADDR) == TAMPER_FLAG) {
+    tampered = true;
+    digitalWrite(LED_RED, HIGH);
+    Serial.println("TAMPER:LOCKED");
+  }
 }
 
 void readCommand() {
   if (!Serial.available()) return;
   String cmd = Serial.readStringUntil('\n');
   cmd.trim();
+  if (cmd == "CLEAR") { clearAlarm(); return; }
+  if (tampered) return;            // v alarmu se nic jiného neprovede
   if (cmd == "PIN" || cmd == "NEW") {
     screen = cmd == "PIN" ? PIN_CHECK : PIN_NEW;
     dots = 0;
@@ -294,6 +368,7 @@ void readCommand() {
 }
 
 void loop() {
+  checkTamper();
   readCommand();    // bez odpovědi webu se nic neotevře
   readKeys();
   animate();

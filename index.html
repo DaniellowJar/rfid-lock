@@ -24,11 +24,12 @@
   <div id="card"></div>
   <ol id="list"></ol>
   <div id="key"></div>
+  <button id="clear" hidden>Resetovat alarm</button>
   <button id="register">Registrovat novou kartu</button>
   <button id="reset">Smazat všechny karty</button>
 <script>
 const $ = id => document.getElementById(id);
-let lastId = null, busyUntil = 0, rfidError = false, registering = false;
+let lastId = null, busyUntil = 0, rfidError = false, registering = false, tampered = false;
 
 function setRegistering(on) {
   registering = on;
@@ -170,7 +171,21 @@ function onCard(uid) {
   } else startPin(card.pin ? "check" : "set", uid);
 }
 
+function setTampered(on) {
+  tampered = on;
+  $("clear").hidden = !on;
+  if (!on) return;
+  step = null;
+  history = [];
+  setRegistering(false);
+  busyUntil = 0;
+  show("bad", "🚨", "Narušení! Zámek je zablokovaný");
+}
+
 function handle(line) {
+  if (line.startsWith("TAMPER:")) return setTampered(true);
+  if (line === "SAFE") return setTampered(false);
+  if (tampered && /^(UID|KEY):/.test(line)) return;
   if (line === "ERR:RFID") rfidError = true;
   else if (line === "READY") rfidError = false;
   else if (line.startsWith("UID:")) onCard(line.slice(4));
@@ -192,6 +207,7 @@ async function poll() {
     if (step && Date.now() > step.until) cancelStep();
     if (Date.now() > busyUntil) {
       if (!data.connected) show("", "⚠", "Arduino není připojené");
+      else if (tampered) show("bad", "🚨", "Narušení! Zámek je zablokovaný");
       else if (rfidError) show("", "⚠", "RFID čtečka neodpovídá – zkontroluj dráty");
       else if (step) showStep();
       else show("", "●", registering ? "Přilož novou kartu k registraci" : "Přilož kartu");
@@ -202,6 +218,7 @@ async function poll() {
   setTimeout(poll, 250);
 }
 
+$("clear").onclick = () => send("CLEAR");
 $("register").onclick = () => { cancelStep(); setRegistering(!registering); };
 $("reset").onclick = () => { cancelStep(); saveCards([]); };
 showCards();

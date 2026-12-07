@@ -27,6 +27,12 @@ Pokud čísla kláves nesedí, uprav ve funkci `scanKeys()` řádek s `found =`.
 
 Vánoční animace vypneš v `rfid_lock.ino`: `CHRISTMAS_THEME = false` a kód znovu nahraj.
 
+## Ochrana proti narušení
+
+Protáhni drát z **A0** podél kabelů (nebo přes spínač víka) do **GND**. Přerušení smyčky nebo odpojení RFID čtečky spustí alarm: servo se neotevře, dokud na stránce neklikneš na **Resetovat alarm**. Alarm přežije i vypnutí.
+
+Odpojení displeje, serva, klávesnice, buzzeru nebo LED samo poznat nejde, jen pokud tím přerušíš smyčku.
+
 ## Ovládání
 
 - Registrace: karta, PIN (4-8 kláves), stejná karta.
