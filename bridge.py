@@ -4,7 +4,7 @@
 Spuštění:  python3 bridge.py            (port se najde sám)
            python3 bridge.py /dev/cu.usbmodem1101
 """
-import glob, json, os, select, sys, termios, threading, time
+import glob, json, os, re, select, sys, termios, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -96,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/cmd" or self.headers.get("X-RFID") != "1":
             return self.reply(403)
         cmd = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
-        if cmd not in ("PIN", "NEW", "ADD", "REG", "OK", "DENY", "WIPE", "IDLE", "CLEAR") or serial_fd is None:
+        if not re.fullmatch(r"PIN|NEW|ADD|REG|OK|DENY|WIPE|IDLE|CLEAR|CFG:[01]{3}", cmd) or serial_fd is None:
             return self.reply(400)
         os.write(serial_fd, (cmd + "\n").encode())
         self.reply(200)

@@ -1,4 +1,4 @@
-// Arduino Mega + RC522 + MAX7219 8x8 + servo SG90 + buzzer + 2 LED + klávesnice 4x4 (S1-S16)
+// Arduino Mega + RC522 + MAX7219 8x8 + servo SG90 + buzzer + 2 LED + klávesnice 4x4 (S1-S16) + enkodér KY-040
 // Arduino pošle po USB UID karty a stisknuté klávesy,
 // webová stránka odpoví: PIN / NEW / ADD / REG / OK / DENY / WIPE / IDLE
 #include <SPI.h>
@@ -6,8 +6,14 @@
 #include <Servo.h>
 #include <EEPROM.h>
 
-// ===== NASTAVENÍ / SETTINGS =====
-const bool CHRISTMAS_THEME = true;       // true = vánoční animace, false = vypnuto
+// Klávesnici, enkodér a vánoční téma zapíná webová stránka (CFG:xxx)
+bool keypadOn = true, encoderOn = true, christmasTheme = true;
+
+const byte ENC_CLK = 2, ENC_DT = 3, ENC_SW = 4;
+volatile int encSteps = 0;               // plní přerušení
+byte encValue = 0;                       // vybrané číslo 0-99
+bool showNumber = false;
+unsigned long lastTurn = 0;
 
 const byte RFID_SS = 53, RFID_RST = 5;
 const byte MX_DIN = 22, MX_CS = 23, MX_CLK = 24;
@@ -58,7 +64,8 @@ const byte UNLOCKED[8] = {0x0C, 0x12, 0x02, 0x7E, 0x66, 0x66, 0x7E, 0x00};
 
 enum Screen { WAITING, ADDING, PIN_CHECK, PIN_NEW };
 Screen screen = WAITING;
-byte dots = 0;
+byte dots = 0;                           // tečky na displeji
+byte keyDots = 0, dialDots = 0;          // zvlášť pro klávesnici a enkodér
 bool tampered = false;
 const byte ALERT[8] = {0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x18};
 
@@ -82,7 +89,7 @@ void mxInit() {
   mxSend(0x0B, 7);   // všech 8 řádků
   mxSend(0x0A, 3);   // jas 0-15
   mxSend(0x0C, 1);   // zapnout
-  mxShow(CHRISTMAS_THEME ? TREE : WAVE[0]);
+  mxShow(TREE);
 }
 
 void servoMove(int angle) {
@@ -97,9 +104,24 @@ void idle() {
   digitalWrite(LED_RED, LOW);
 }
 
+// číslice 3x5
+const byte DIGITS[10][5] = {
+  {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 7, 1, 7}, {5, 5, 7, 1, 1},
+  {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 1, 1, 1}, {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7}};
+
+void putNumber(byte img[8], byte n) {
+  for (byte row = 0; row < 5; row++)
+    img[row] = n < 10 ? DIGITS[n][row] << 3
+                      : (DIGITS[n / 10][row] << 5) | (DIGITS[n % 10][row] << 1);
+}
+
 void drawPin() {
   byte img[8];
   memcpy(img, screen == PIN_NEW ? KEYICON : LOCK, 8);
+  if (showNumber) {
+    memset(img, 0, 8);
+    putNumber(img, encValue);
+  }
   img[7] = dots ? (byte)(0xFF << (8 - dots)) : 0;   // tečka za každou klávesu
   mxShow(img);
 }
@@ -184,8 +206,12 @@ void animate() {     // běží bez delay(), aby šla číst karta i klávesy
   last = millis();
   frame++;
   if (tampered) { mxShow((frame / 2) % 2 ? ALERT : BLANK); return; }
-  if (screen == WAITING) {
-    if (CHRISTMAS_THEME) christmas();
+  if (screen == WAITING && showNumber && millis() - lastTurn < 3000) {
+    byte img[8] = {0};
+    putNumber(img, encValue);
+    mxShow(img);
+  } else if (screen == WAITING) {
+    if (christmasTheme) christmas();
     else mxShow(WAVE[(frame / 2) % 3]);
   }
   else if (screen == ADDING) mxShow((frame / 3) % 2 ? PLUS : BLANK);
@@ -217,6 +243,61 @@ byte scanKeys() {
   return found;
 }
 
+void sendKey(byte key) {
+  Serial.print("KEY:");
+  Serial.println(key);
+  if (screen == PIN_CHECK || screen == PIN_NEW) {
+    if (keyDots < 8) keyDots++;
+    dots = keyDots;
+    drawPin();
+  }
+}
+
+// kvadraturní dekodér: tabulka odfiltruje zákmity
+void encoderISR() {
+  static const int8_t TABLE[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
+  static byte state = 3;
+  state = ((state << 2) | (digitalRead(ENC_CLK) << 1) | digitalRead(ENC_DT)) & 15;
+  encSteps += TABLE[state];
+}
+
+void readEncoder() {
+  noInterrupts();
+  int clicks = encSteps / 4;             // 4 změny = jedno cvaknutí
+  encSteps -= clicks * 4;
+  interrupts();
+
+  static bool pressed = false;
+  static unsigned long changed = 0;
+  bool down = digitalRead(ENC_SW) == LOW;
+  bool click = false;
+  if (down != pressed && millis() - changed > 30) {
+    pressed = down;
+    changed = millis();
+    click = down;
+  }
+  if (!encoderOn || tampered) return;
+
+  if (clicks) {
+    encValue = ((encValue + clicks) % 100 + 100) % 100;
+    showNumber = true;
+    lastTurn = millis();
+    if (screen == PIN_CHECK || screen == PIN_NEW) drawPin();
+  }
+  if (click) {
+    showNumber = true;
+    lastTurn = millis();
+    Serial.print("DIAL:");
+    Serial.println(encValue);
+    encValue = 0;                        // další hodnota se točí od nuly
+    if (screen == PIN_CHECK || screen == PIN_NEW) {
+      if (dialDots < 4) dialDots++;
+      dots = dialDots;
+      drawPin();
+    }
+  }
+}
+
 void readKeys() {
   static byte last = 0, stable = 0;
   static unsigned long changed = 0;
@@ -225,12 +306,8 @@ void readKeys() {
   if (millis() - changed > 30 && key != stable) {   // odrušení zákmitů
     stable = key;
     if (!key) return;
-    Serial.print("KEY:");
-    Serial.println(key);
-    if ((screen == PIN_CHECK || screen == PIN_NEW) && dots < 8) {
-      dots++;
-      drawPin();
-    }
+    showNumber = false;
+    sendKey(key);
   }
 }
 
@@ -309,7 +386,7 @@ void accessOk() {
   servoMove(OTEVRENO);
   mxShow(UNLOCKED);
   delay(2000);       // jak dlouho zůstane otevřeno
-  if (CHRISTMAS_THEME)
+  if (christmasTheme)
     for (byte i = 0; i < 20; i++) { firework(i % 10); delay(80); }
   servoMove(ZAVRENO);
   idle();
@@ -327,6 +404,11 @@ void setup() {
   Serial.begin(115200);
   Serial.setTimeout(100);
   pinMode(TAMPER_PIN, INPUT_PULLUP);
+  pinMode(ENC_CLK, INPUT_PULLUP);
+  pinMode(ENC_DT, INPUT_PULLUP);
+  pinMode(ENC_SW, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(ENC_CLK), encoderISR, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(ENC_DT), encoderISR, CHANGE);
   for (byte i = 0; i < 4; i++) pinMode(COLS[i], INPUT_PULLUP);
   pinMode(BUZZER, OUTPUT);
   pinMode(LED_GREEN, OUTPUT);
@@ -349,11 +431,19 @@ void readCommand() {
   if (!Serial.available()) return;
   String cmd = Serial.readStringUntil('\n');
   cmd.trim();
+  if (cmd.startsWith("CFG:") && cmd.length() == 7) {   // klávesnice, enkodér, vánoce
+    keypadOn = cmd[4] == '1';
+    encoderOn = cmd[5] == '1';
+    christmasTheme = cmd[6] == '1';
+    return;
+  }
   if (cmd == "CLEAR") { clearAlarm(); return; }
   if (tampered) return;            // v alarmu se nic jiného neprovede
   if (cmd == "PIN" || cmd == "NEW") {
     screen = cmd == "PIN" ? PIN_CHECK : PIN_NEW;
-    dots = 0;
+    dots = keyDots = dialDots = 0;
+    encValue = 0;
+    showNumber = false;
     drawPin();
     return;
   }
@@ -370,7 +460,8 @@ void readCommand() {
 void loop() {
   checkTamper();
   readCommand();    // bez odpovědi webu se nic neotevře
-  readKeys();
+  if (keypadOn) readKeys();
+  readEncoder();
   animate();
 
   if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;

@@ -15,6 +15,10 @@
   #list { margin:0; padding:0; list-style-position:inside; }
   #list li { margin:8px 0; font-size:18px; }
   #list button { margin-left:16px; font-size:14px; padding:6px 12px; }
+  fieldset { border:1px solid #fff6; border-radius:10px; padding:10px 20px; text-align:left; }
+  label { display:block; margin:6px 0; }
+  dialog { border:0; border-radius:12px; text-align:center; }
+  dialog button { background:#e5e5ea; }
   button { font-size:16px; padding:10px 20px; border:0; border-radius:10px; cursor:pointer; }
 </style>
 </head>
@@ -24,6 +28,20 @@
   <div id="card"></div>
   <ol id="list"></ol>
   <div id="key"></div>
+  <fieldset>
+    <legend>Nastavení</legend>
+    <label><input type="checkbox" id="keypad"> Klávesnice</label>
+    <label><input type="checkbox" id="encoder"> Enkodér</label>
+    <label><input type="checkbox" id="xmas"> Vánoční téma</label>
+  </fieldset>
+  <dialog id="ask">
+    <form method="dialog">
+      <p id="askText"></p>
+      <button value="all">Všechny karty</button>
+      <button value="codes">Jen piny</button>
+      <button value="cancel">Zrušit</button>
+    </form>
+  </dialog>
   <button id="clear" hidden>Resetovat alarm</button>
   <button id="register">Registrovat novou kartu</button>
   <button id="reset">Smazat všechny karty</button>
@@ -69,14 +87,15 @@ function saveCards(cards) {
 function showCards() {
   const cards = loadCards();
   $("card").textContent = cards.length ? "Registrované karty:" : "Žádná karta není registrovaná";
-  $("list").replaceChildren(...cards.map(({ uid, pin }) => {
+  $("list").replaceChildren(...cards.map(({ uid, pin, dial }) => {
     const li = document.createElement("li"), btn = document.createElement("button");
     btn.textContent = "Smazat";
     btn.onclick = () => {
       cancelStep();
       saveCards(loadCards().filter(c => c.uid !== uid));
     };
-    li.append(pin ? uid : uid + " (bez PINu)", btn);
+    const codes = [pin && "PIN", dial && "enkodér"].filter(Boolean).join(" + ");
+    li.append(uid + " (" + (codes || "bez kódu") + ")", btn);
     return li;
   }));
 }
@@ -90,6 +109,7 @@ function send(cmd) {
 
 const MASTER = "1,16,1,16,1";     // smaže vše a zapne registraci
 const MIN_PIN = 4, MAX_PIN = 8;
+const DIAL_LEN = 4, DIAL_TOLERANCE = 5;   // enkodér: 4 hodnoty 0-99, ±5
 let step = null, history = [];    // step = { mode: "set" | "check", uid, pin, until }
 
 function result(cls, icon, title) {
@@ -98,17 +118,50 @@ function result(cls, icon, title) {
 }
 
 function startPin(mode, uid) {
-  step = { mode, uid, pin: [], until: Date.now() + (mode === "set" ? 60000 : 15000) };
+  step = { mode, uid, pin: [], dial: [], until: Date.now() + (mode === "set" ? 60000 : 15000) };
   send(mode === "set" ? "NEW" : "PIN");
   busyUntil = 0;
   showStep();
 }
 
 function showStep() {
-  const dots = "●".repeat(step.pin.length);
-  show("", "🔒", step.mode === "set"
-    ? "Zadej nový PIN (4–8 kláves) a potvrď kartou " + dots
-    : "Zadej PIN " + dots);
+  const dots = "●".repeat(step.pin.length) +
+    (step.dial.length ? " ◎".repeat(step.dial.length) : "");
+  show("", "🔒", (step.mode === "set"
+    ? "Zadej nový PIN nebo 4 hodnoty enkodérem a potvrď kartou "
+    : "Zadej PIN nebo otoč kód ") + dots);
+}
+
+function finishCheck(ok, wrong) {
+  step = null;
+  send(ok ? "OK" : "DENY");
+  if (ok) result("ok", "✓", "Přístup povolen");
+  else result("bad", "✗", wrong);
+}
+
+function touchStep() {
+  step.until = Date.now() + (step.mode === "set" ? 60000 : 15000);
+  busyUntil = 0;
+}
+
+// vzdálenost na kruhu 0-99 (99 a 2 jsou od sebe 3)
+function near(a, b) {
+  const d = Math.abs(a - b);
+  return Math.min(d, 100 - d) <= DIAL_TOLERANCE;
+}
+
+function onDial(value) {
+  if (!$("encoder").checked) return;
+  $("key").textContent = "Enkodér: " + value;
+  history = [];
+  if (!step) return;
+  touchStep();
+  if (step.dial.length < DIAL_LEN) step.dial.push(value);
+  if (step.mode === "check" && step.dial.length === DIAL_LEN) {
+    const card = loadCards().find(c => c.uid === step.uid);
+    return finishCheck(!!card?.dial && card.dial.every((v, i) => near(v, step.dial[i])), "Špatný kód enkodéru");
+  }
+  showStep();
 }
 
 function onKey(key) {
@@ -123,16 +176,13 @@ function onKey(key) {
     return result("ok", "✓", "Vše smazáno – režim registrace");
   }
   if (!step) return;
-  busyUntil = 0;
+  touchStep();
   if (step.pin.length < MAX_PIN) step.pin.push(key);
   if (step.mode === "check") {
     const card = loadCards().find(c => c.uid === step.uid);
-    if (card && step.pin.length === card.pin.length) {
-      const ok = step.pin.join() === card.pin.join();
-      step = null;
-      send(ok ? "OK" : "DENY");
-      return ok ? result("ok", "✓", "Přístup povolen") : result("bad", "✗", "Špatný PIN");
-    }
+    const length = card?.pin ? card.pin.length : MAX_PIN;
+    if (step.pin.length === length)
+      return finishCheck(card?.pin?.join() === step.pin.join(), "Špatný PIN");
   }
   showStep();
 }
@@ -148,19 +198,22 @@ function onCard(uid) {
       step.pin = [];
       return result("bad", "✗", "Jiná karta – zadej PIN znovu a potvrď stejnou");
     }
-    if (step.pin.length < MIN_PIN) {
+    const pin = step.pin.length ? step.pin : null;
+    const dial = step.dial.length ? step.dial : null;
+    if ((!pin && !dial) || (pin && pin.length < MIN_PIN) || (dial && dial.length < DIAL_LEN)) {
       send("DENY");
       send("NEW");
       step.pin = [];
-      return result("bad", "✗", "PIN musí mít aspoň 4 klávesy");
+      step.dial = [];
+      return result("bad", "✗", "PIN aspoň 4 klávesy, enkodér přesně 4 hodnoty");
     }
-    if (card) card.pin = step.pin;
-    else cards.push({ uid, pin: step.pin });
+    if (card) Object.assign(card, { pin, dial });
+    else cards.push({ uid, pin, dial });
     step = null;
     setRegistering(false);
     saveCards(cards);
     send("REG");
-    return result("ok", "✓", "Karta i PIN uloženy");
+    return result("ok", "✓", "Karta i kód uloženy");
   }
 
   if (registering || !cards.length) startPin("set", uid);
@@ -168,7 +221,7 @@ function onCard(uid) {
     step = null;
     send("DENY");
     result("bad", "✗", "Špatná karta");
-  } else startPin(card.pin ? "check" : "set", uid);
+  } else startPin(card.pin || card.dial ? "check" : "set", uid);
 }
 
 function setTampered(on) {
@@ -182,14 +235,60 @@ function setTampered(on) {
   show("bad", "🚨", "Narušení! Zámek je zablokovaný");
 }
 
+const SETTINGS = ["keypad", "encoder", "xmas"];
+
+function sendSettings() {
+  send("CFG:" + SETTINGS.map(id => $(id).checked ? 1 : 0).join(""));
+}
+
+function applySetting(id) {
+  localStorage.setItem(id, $(id).checked ? "1" : "0");
+  sendSettings();
+}
+
+// při vypnutí vstupu: smazat všechny karty, nebo jen kódy toho vstupu
+function askDelete(id) {
+  const dialog = $("ask");
+  const field = id === "keypad" ? "pin" : "dial";
+  $("askText").textContent = id === "keypad"
+    ? "Vypínáš klávesnici. Co smazat?" : "Vypínáš enkodér. Co smazat?";
+  dialog.returnValue = "";
+  dialog.onclose = () => {
+    const choice = dialog.returnValue;
+    if (choice !== "all" && choice !== "codes") {   // zrušeno: vstup zůstane zapnutý
+      $(id).checked = true;
+      return;
+    }
+    cancelStep();
+    saveCards(choice === "all" ? [] : loadCards().map(c => ({ ...c, [field]: null })));
+    applySetting(id);
+  };
+  dialog.showModal();
+}
+
+function initSettings() {
+  for (const id of SETTINGS) {
+    $(id).checked = localStorage.getItem(id) !== "0";   // výchozí = zapnuto
+    $(id).onchange = () => {
+      // bez klávesnice i enkodéru by nešel zadat PIN
+      if (!$("keypad").checked && !$("encoder").checked) $(id).checked = true;
+      if (id !== "xmas" && !$(id).checked && loadCards().length) return askDelete(id);
+      applySetting(id);
+    };
+  }
+  sendSettings();
+}
+
 function handle(line) {
+  if (line === "READY" || line === "ERR:RFID") sendSettings();   // Arduino se restartovalo
   if (line.startsWith("TAMPER:")) return setTampered(true);
   if (line === "SAFE") return setTampered(false);
-  if (tampered && /^(UID|KEY):/.test(line)) return;
+  if (tampered && /^(UID|KEY|DIAL):/.test(line)) return;
   if (line === "ERR:RFID") rfidError = true;
   else if (line === "READY") rfidError = false;
   else if (line.startsWith("UID:")) onCard(line.slice(4));
   else if (line.startsWith("KEY:")) onKey(Number(line.slice(4)));
+  else if (line.startsWith("DIAL:")) onDial(Number(line.slice(5)));
 }
 
 async function poll() {
@@ -201,7 +300,7 @@ async function poll() {
     for (const [id, line] of data.events) {
       // po načtení stránky nepřehrávat staré karty
       if (lastId !== null && id > lastId) handle(line);
-      else if (lastId === null && !/^(UID|KEY):/.test(line)) handle(line);
+      else if (lastId === null && !/^(UID|KEY|DIAL):/.test(line)) handle(line);
     }
     lastId = newest;
     if (step && Date.now() > step.until) cancelStep();
@@ -222,6 +321,7 @@ $("clear").onclick = () => send("CLEAR");
 $("register").onclick = () => { cancelStep(); setRegistering(!registering); };
 $("reset").onclick = () => { cancelStep(); saveCards([]); };
 showCards();
+initSettings();
 poll();
 </script>
 </body>

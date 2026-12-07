@@ -15,6 +15,7 @@ RFID karta + PIN, servo SG90, 8x8 displej MAX7219, buzzer, LED a klávesnice 4x4
 | LED zelená / červená | 30 / 31 přes 220 Ω, GND |
 | Klávesnice R1-R4 | 32-35 |
 | Klávesnice C1-C4 | 36-39 |
+| Enkodér KY-040 | GND, + 5V, SW 4, DT 3, CLK 2 |
 
 Pokud čísla kláves nesedí, uprav ve funkci `scanKeys()` řádek s `found =`.
 
@@ -25,7 +26,11 @@ Pokud čísla kláves nesedí, uprav ve funkci `scanKeys()` řádek s `found =`.
 3. Spusť `python3 bridge.py` (macOS).
 4. Otevři http://localhost:8000.
 
-Vánoční animace vypneš v `rfid_lock.ino`: `CHRISTMAS_THEME = false` a kód znovu nahraj.
+Klávesnici, enkodér a vánoční téma zapneš nebo vypneš na stránce v části **Nastavení** (aspoň jeden vstup musí zůstat zapnutý).
+
+Enkodér je druhá možnost k PINu: 4 hodnoty 0-99, každou vybereš otáčením a potvrdíš stiskem (počítá se od nuly). Při odemykání stačí trefit každou na ±5. Karta může mít PIN, kód enkodéru, nebo obojí; k otevření stačí jeden.
+
+Při vypnutí vstupu se stránka zeptá, jestli smazat všechny karty, nebo jen kódy toho vstupu. Mazací kombinace funguje jen z klávesnice.
 
 ## Ochrana proti narušení
 

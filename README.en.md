@@ -17,6 +17,7 @@ The web page and the code comments are in Czech.
 | Green / red LED | 30 / 31 through 220 Ω, GND |
 | Keypad R1-R4 | 32-35 |
 | Keypad C1-C4 | 36-39 |
+| KY-040 rotary encoder | GND, + 5V, SW 4, DT 3, CLK 2 |
 
 If the key numbers are wrong, edit the `found =` line in `scanKeys()`.
 
@@ -35,10 +36,13 @@ Unplugging the display, servo, keypad, buzzer or LEDs cannot be detected by itse
 
 ## Settings
 
-At the top of `rfid_lock.ino`, then upload again:
+On the web page: keypad, encoder and Christmas theme on/off (at least one input stays on).
 
-- `CHRISTMAS_THEME`: `true` shows the Christmas animations, `false` turns them off.
-- `HLASITOST`: buzzer volume (1 = quietest).
+In `rfid_lock.ino`: `HLASITOST` sets the buzzer volume (1 = quietest).
+
+Encoder: an alternative to the PIN. Dial 4 values from 0 to 99 (each starts at 0), press to enter each one. When unlocking, each value may be off by ±5. A card can have a PIN, a dial code or both; either one opens it.
+
+Turning an input off asks whether to delete all cards or only that input's codes. The erase-all combination works on the keypad only.
 
 ## Usage
 
